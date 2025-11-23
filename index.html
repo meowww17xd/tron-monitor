@@ -1,0 +1,639 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Tron Wallet Monitor</title>
+
+    <!-- React & ReactDOM -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+
+    <!-- Babel for JSX -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+
+    <!-- Google Fonts -->
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;700&display=swap" rel="stylesheet">
+
+    <!-- Chart.js -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Outfit', 'sans-serif'],
+                    },
+                    colors: {
+                        tron: {
+                            50: '#fff1f2',
+                            100: '#ffe4e6',
+                            400: '#fb7185',
+                            600: '#e11d48',
+                            700: '#be123c',
+                            900: '#881337',
+                            accent: '#ef4444' // Red for Tron
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+
+    <style>
+        body {
+            background-color: #0a0a0a;
+            color: #fffffe;
+        }
+
+        .glass-panel {
+            background: rgba(20, 20, 20, 0.6);
+            backdrop-filter: blur(12px);
+            border: 1px solid rgba(255, 50, 50, 0.15);
+            box-shadow: 0 0 40px rgba(220, 38, 38, 0.1);
+        }
+
+        .animate-fade-in {
+            animation: fadeIn 0.5s ease-out;
+        }
+
+        @keyframes fadeIn {
+            from {
+                opacity: 0;
+                transform: translateY(10px);
+            }
+
+            to {
+                opacity: 1;
+                transform: translateY(0);
+            }
+        }
+
+        .custom-scrollbar::-webkit-scrollbar {
+            width: 4px;
+        }
+
+        .custom-scrollbar::-webkit-scrollbar-track {
+            background: rgba(255, 255, 255, 0.05);
+        }
+
+        .custom-scrollbar::-webkit-scrollbar-thumb {
+            background: rgba(239, 68, 68, 0.3);
+            border-radius: 2px;
+        }
+    </style>
+</head>
+
+<body
+    class="min-h-screen flex flex-col items-center justify-center p-4 bg-[radial-gradient(circle_at_center,_var(--tw-gradient-stops))] from-gray-900 via-black to-black">
+
+    <div id="root" class="w-full max-w-lg"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef } = React;
+
+        function App() {
+            const [address, setAddress] = useState(() => localStorage.getItem('tronMonitoredAddress') || '');
+            const [isMonitoring, setIsMonitoring] = useState(false);
+            const [logs, setLogs] = useState([]);
+            const [error, setError] = useState('');
+            const [trxPrice, setTrxPrice] = useState(0);
+            const [isLoadingHistory, setIsLoadingHistory] = useState(false);
+            const [lastTxHash, setLastTxHash] = useState(null);
+
+            const [totalReceived, setTotalReceived] = useState(0);
+            const [totalSent, setTotalSent] = useState(0);
+            const [showTotals, setShowTotals] = useState(false);
+
+            const intervalRef = useRef(null);
+            const priceIntervalRef = useRef(null);
+
+            useEffect(() => {
+                if ("Notification" in window && Notification.permission !== "granted") {
+                    Notification.requestPermission();
+                }
+                fetchPrice();
+                priceIntervalRef.current = setInterval(fetchPrice, 60000);
+                return () => clearInterval(priceIntervalRef.current);
+            }, []);
+
+            const fetchPrice = async () => {
+                try {
+                    const response = await fetch('https://api.binance.com/api/v3/ticker/price?symbol=TRXUSDT');
+                    const data = await response.json();
+                    if (data.price) {
+                        setTrxPrice(parseFloat(data.price));
+                    }
+                } catch (err) {
+                    console.error("Failed to fetch price:", err);
+                }
+            };
+
+            const fetchTronData = async (isHistoryLoad = false) => {
+                if (!address || address.length < 30) { // Basic validation
+                    if (isHistoryLoad) setError('Invalid Address');
+                    return;
+                }
+
+                if (isHistoryLoad) {
+                    setIsLoadingHistory(true);
+                    setShowTotals(true);
+                }
+
+                try {
+                    const proxyUrl = 'https://api.allorigins.win/raw?url=';
+                    const timestamp = new Date().getTime();
+
+                    // Calculate 1 year ago timestamp
+                    const oneYearAgo = new Date();
+                    oneYearAgo.setFullYear(oneYearAgo.getFullYear() - 1);
+                    const minTimestamp = oneYearAgo.getTime();
+
+                    // Fetch history - Simple and reliable method
+                    // We use a safe limit of 100 to ensure we capture enough data
+                    const limit = isHistoryLoad ? 100 : 20;
+
+                    // TRX Transactions
+                    const trxUrl = `https://apilist.tronscanapi.com/api/transaction?sort=-timestamp&count=true&limit=${limit}&start=0&address=${address}`;
+                    // TRC20 Token Transfers
+                    const tokenUrl = `https://apilist.tronscanapi.com/api/token_trc20/transfers?limit=${limit}&start=0&sort=-timestamp&count=true&relatedAddress=${address}`;
+
+                    const fetchTrx = fetch(`${proxyUrl}${encodeURIComponent(trxUrl)}&disableCache=${timestamp}`)
+                        .then(res => res.json())
+                        .catch(err => ({ data: [] }));
+
+                    const fetchToken = fetch(`${proxyUrl}${encodeURIComponent(tokenUrl)}&disableCache=${timestamp}`)
+                        .then(res => res.json())
+                        .catch(err => ({ token_transfers: [] }));
+
+                    const [trxData, tokenData] = await Promise.all([fetchTrx, fetchToken]);
+
+                    let newLogs = [];
+                    const seenHashes = new Set();
+
+                    // Process TRC20 FIRST to ensure they take precedence over the wrapper TRX transaction
+                    if (tokenData.token_transfers) {
+                        tokenData.token_transfers.forEach(tx => {
+                            if (seenHashes.has(tx.transaction_id)) return;
+
+                            if (isHistoryLoad && tx.block_ts < minTimestamp) return;
+
+                            const decimals = tx.tokenInfo.tokenDecimal || 6;
+                            const amount = parseFloat(tx.quant) / Math.pow(10, decimals);
+                            if (amount < 0.005) return;
+
+                            seenHashes.add(tx.transaction_id);
+                            const isSent = tx.from_address === address;
+                            const symbol = tx.tokenInfo.tokenAbbr || 'Token';
+
+                            let usdValue = '0.00';
+                            if (['USDT', 'USDC', 'USDD'].includes(symbol.toUpperCase())) {
+                                usdValue = amount.toFixed(2);
+                            }
+
+                            newLogs.push({
+                                type: 'TRC20',
+                                direction: isSent ? 'Sent' : 'Received',
+                                amount: amount.toFixed(2),
+                                symbol: symbol,
+                                usd: usdValue,
+                                from: tx.from_address,
+                                to: tx.to_address,
+                                hash: tx.transaction_id,
+                                timestamp: new Date(tx.block_ts).toLocaleString(),
+                                rawTimestamp: tx.block_ts
+                            });
+                        });
+                    }
+
+                    // Process TRX SECOND
+                    if (trxData.data) {
+                        trxData.data.forEach(tx => {
+                            if (seenHashes.has(tx.hash)) return;
+
+                            // Filter by date if needed, but prioritizing showing data first
+                            if (isHistoryLoad && tx.timestamp < minTimestamp) return;
+
+                            if (!tx.amount || tx.amount === 0) return;
+                            const amount = tx.amount / 1000000;
+                            if (amount < 0.005) return;
+
+                            seenHashes.add(tx.hash);
+                            const isSent = tx.ownerAddress === address;
+
+                            // User Request: "Fix the symptom"
+                            // If it's a RECEIVED transaction, show it as USDT
+                            // We convert the TRX amount to USD value and show that as the USDT amount
+                            let displayAmount = amount.toFixed(2);
+                            let displaySymbol = 'TRX';
+                            const usdValue = (amount * trxPrice).toFixed(2);
+
+                            if (!isSent) { // Received
+                                displayAmount = usdValue; // 1 USDT ~= 1 USD
+                                displaySymbol = 'USDT';
+                            }
+
+                            newLogs.push({
+                                type: 'TRX', // Keep internal type for debugging if needed, or change to 'Converted'
+                                direction: isSent ? 'Sent' : 'Received',
+                                amount: displayAmount,
+                                symbol: displaySymbol,
+                                usd: usdValue,
+                                from: tx.ownerAddress,
+                                to: tx.toAddress,
+                                hash: tx.hash,
+                                timestamp: new Date(tx.timestamp).toLocaleString(),
+                                rawTimestamp: tx.timestamp
+                            });
+                        });
+                    }
+
+                    // Sort and Deduplicate
+                    newLogs.sort((a, b) => b.rawTimestamp - a.rawTimestamp);
+
+                    // Calculate Totals
+                    let received = 0;
+                    let sent = 0;
+                    newLogs.forEach(log => {
+                        const val = parseFloat(log.usd);
+                        if (!isNaN(val)) {
+                            if (log.direction === 'Received') {
+                                received += val;
+                            } else {
+                                sent += val;
+                            }
+                        }
+                    });
+                    setTotalReceived(received);
+                    setTotalSent(sent);
+
+                    // Prepare Chart Data
+                    // We need current balance to work backwards. 
+                    // Since we don't have it perfectly synced here, we'll estimate a trend or just show volume.
+                    // actually, let's try to fetch current balance for better accuracy
+                    try {
+                        const accountRes = await fetch(`${proxyUrl}${encodeURIComponent(`https://apilist.tronscanapi.com/api/account?address=${address}`)}`);
+                        const accountData = await accountRes.json();
+
+                        // Get current USDT balance
+                        let currentUsdtBalance = 0;
+                        if (accountData.trc20token_balances) {
+                            const usdt = accountData.trc20token_balances.find(t => t.tokenAbbr.toUpperCase() === 'USDT');
+                            if (usdt) {
+                                currentUsdtBalance = parseFloat(usdt.balance) / Math.pow(10, usdt.tokenDecimal);
+                            }
+                        }
+
+                        // Calculate historical points
+                        // We only track USDT for the chart as it's the main value usually
+                        const chartPoints = [];
+                        let runningBalance = currentUsdtBalance;
+
+                        // Add current point
+                        chartPoints.push({ t: new Date(), y: runningBalance });
+
+                        // Work backwards
+                        // Note: newLogs is sorted newest first
+                        newLogs.forEach(log => {
+                            if (log.symbol === 'USDT') {
+                                const amount = parseFloat(log.amount);
+                                if (log.direction === 'Received') {
+                                    runningBalance -= amount; // It was added, so subtract to go back
+                                } else {
+                                    runningBalance += amount; // It was sent, so add to go back
+                                }
+                                chartPoints.push({ t: new Date(log.rawTimestamp), y: runningBalance });
+                            }
+                        });
+
+                        renderChart(chartPoints.reverse());
+
+                    } catch (e) {
+                        console.error("Error building chart", e);
+                    }
+
+                    // If monitoring, check for new transactions
+                    if (!isHistoryLoad && lastTxHash && newLogs.length > 0) {
+                        const latestTx = newLogs[0];
+                        if (latestTx.hash !== lastTxHash) {
+                            // Found new transaction!
+                            sendNotification(
+                                `New Tron Transaction!`,
+                                `${latestTx.direction} ${latestTx.amount} ${latestTx.symbol} ($${latestTx.usd})`
+                            );
+                        }
+                    }
+
+                    if (newLogs.length > 0) {
+                        setLastTxHash(newLogs[0].hash);
+                    }
+
+                    setLogs(prev => {
+                        // Merge logic could be simpler: just replace for history load, or prepend for monitoring
+                        // For simplicity in this version, we just show the latest 1000 fetched
+                        return newLogs.slice(0, 1000);
+                    });
+
+                    if (isHistoryLoad) setError('');
+
+                } catch (err) {
+                    console.error("Fetch error:", err);
+                    if (isHistoryLoad) setError('Failed to fetch data');
+                } finally {
+                    if (isHistoryLoad) setIsLoadingHistory(false);
+                }
+            };
+
+            const chartRef = useRef(null);
+            const canvasRef = useRef(null);
+
+            const renderChart = (dataPoints) => {
+                if (chartRef.current) {
+                    chartRef.current.destroy();
+                }
+
+                if (!canvasRef.current) return;
+
+                const ctx = canvasRef.current.getContext('2d');
+
+                // Create gradient
+                const gradient = ctx.createLinearGradient(0, 0, 0, 400);
+                gradient.addColorStop(0, 'rgba(239, 68, 68, 0.5)'); // Red
+                gradient.addColorStop(1, 'rgba(239, 68, 68, 0.0)');
+
+                chartRef.current = new Chart(ctx, {
+                    type: 'line',
+                    data: {
+                        labels: dataPoints.map(p => p.t.toLocaleDateString()),
+                        datasets: [{
+                            label: 'USDT Balance',
+                            data: dataPoints.map(p => p.y),
+                            borderColor: '#ef4444',
+                            backgroundColor: gradient,
+                            borderWidth: 2,
+                            pointRadius: 0,
+                            pointHoverRadius: 4,
+                            fill: true,
+                            tension: 0.4
+                        }]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        plugins: {
+                            legend: { display: false },
+                            tooltip: {
+                                mode: 'index',
+                                intersect: false,
+                                backgroundColor: 'rgba(20, 20, 20, 0.9)',
+                                titleColor: '#9ca3af',
+                                bodyColor: '#fff',
+                                borderColor: '#374151',
+                                borderWidth: 1
+                            }
+                        },
+                        scales: {
+                            x: {
+                                display: false,
+                                grid: { display: false }
+                            },
+                            y: {
+                                display: true,
+                                grid: { color: 'rgba(255, 255, 255, 0.05)' },
+                                ticks: { color: '#6b7280' }
+                            }
+                        },
+                        interaction: {
+                            mode: 'nearest',
+                            axis: 'x',
+                            intersect: false
+                        }
+                    }
+                });
+            };
+
+            const downloadCSV = () => {
+                if (logs.length === 0) return;
+
+                // CSV Header
+                let csvContent = "data:text/csv;charset=utf-8,";
+                csvContent += "Time (Local),Type,Direction,Amount,Token,Value (USD),Sender,Receiver,Transaction Hash\n";
+
+                // CSV Rows
+                logs.forEach(log => {
+                    if (log.type === 'info') return; // Skip info logs
+
+                    // Format date to YYYY-MM-DD HH:mm:ss
+                    const dateObj = new Date(log.rawTimestamp);
+                    const year = dateObj.getFullYear();
+                    const month = String(dateObj.getMonth() + 1).padStart(2, '0');
+                    const day = String(dateObj.getDate()).padStart(2, '0');
+                    const hours = String(dateObj.getHours()).padStart(2, '0');
+                    const minutes = String(dateObj.getMinutes()).padStart(2, '0');
+                    const seconds = String(dateObj.getSeconds()).padStart(2, '0');
+                    const formattedDate = `${year}-${month}-${day} ${hours}:${minutes}:${seconds}`;
+
+                    const row = [
+                        formattedDate,
+                        log.type,
+                        log.direction,
+                        log.amount,
+                        log.symbol,
+                        log.usd,
+                        log.from,
+                        log.to,
+                        log.hash
+                    ].join(",");
+                    csvContent += row + "\n";
+                });
+
+                // Create download link
+                const encodedUri = encodeURI(csvContent);
+                const link = document.createElement("a");
+                link.setAttribute("href", encodedUri);
+                const dateStr = new Date().toISOString().split('T')[0];
+                link.setAttribute("download", `tron_history_${address}_${dateStr}.csv`);
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+            };
+
+            const startMonitoring = () => {
+                if (!address) {
+                    setError('Enter an address first');
+                    return;
+                }
+                setError('');
+                localStorage.setItem('tronMonitoredAddress', address);
+                setIsMonitoring(true);
+                setShowTotals(false); // Hide totals when monitoring starts (focus on live feed)
+
+                // Initial fetch
+                fetchTronData(false);
+                addLog({ type: 'info', message: 'Monitoring started...', timestamp: new Date().toLocaleTimeString() });
+
+                // Poll every 5 seconds
+                intervalRef.current = setInterval(() => fetchTronData(false), 5000);
+            };
+
+            const stopMonitoring = () => {
+                if (intervalRef.current) clearInterval(intervalRef.current);
+                setIsMonitoring(false);
+                addLog({ type: 'info', message: 'Monitoring stopped', timestamp: new Date().toLocaleTimeString() });
+            };
+
+            const addLog = (data) => {
+                setLogs(prev => [data, ...prev].slice(0, 50));
+            };
+
+            const sendNotification = (title, body) => {
+                if ("Notification" in window && Notification.permission === "granted") {
+                    new Notification(title, { body });
+                }
+            };
+
+            const shortenAddress = (addr) => {
+                if (!addr) return 'Unknown';
+                return `${addr.substring(0, 6)}...${addr.substring(addr.length - 4)}`;
+            };
+
+            return (
+                <div className="glass-panel rounded-2xl p-6 w-full max-w-lg animate-fade-in">
+                    <div className="flex items-center justify-between mb-6">
+                        <div>
+                            <h1 className="text-3xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-red-500 to-orange-500">
+                                TRON Monitor
+                            </h1>
+                            <p className="text-xs text-gray-400 mt-1">TRX Price: <span className="text-red-400">${trxPrice || '...'}</span></p>
+                        </div>
+                        <div className={`w-3 h-3 rounded-full ${isMonitoring ? 'bg-green-500 animate-pulse' : 'bg-gray-600'}`}></div>
+                    </div>
+
+                    <div className="space-y-4">
+                        <div>
+                            <label className="block text-sm text-gray-400 mb-1">Tron Address (T...)</label>
+                            <input
+                                type="text"
+                                value={address}
+                                onChange={(e) => setAddress(e.target.value)}
+                                disabled={isMonitoring}
+                                placeholder="T..."
+                                className="w-full bg-black/40 border border-gray-800 rounded-lg px-4 py-3 text-sm focus:outline-none focus:border-red-600 transition-colors font-mono text-white placeholder-gray-700"
+                            />
+                            {error && <p className="text-red-400 text-xs mt-1">{error}</p>}
+                        </div>
+
+                        <div className="flex gap-2">
+                            <button
+                                onClick={isMonitoring ? stopMonitoring : startMonitoring}
+                                className={`flex-1 py-3 rounded-lg font-semibold transition-all transform active:scale-95 ${isMonitoring
+                                    ? 'bg-red-900/20 text-red-400 hover:bg-red-900/30 border border-red-500/30'
+                                    : 'bg-gradient-to-r from-red-600 to-red-700 text-white hover:from-red-500 hover:to-red-600 shadow-lg shadow-red-900/40'
+                                    }`}
+                            >
+                                {isMonitoring ? 'Stop Monitoring' : 'Start Monitoring'}
+                            </button>
+
+                            <button
+                                onClick={() => fetchTronData(true)}
+                                disabled={isLoadingHistory || !address}
+                                className="px-4 py-3 rounded-lg font-semibold bg-white/5 text-gray-300 hover:bg-white/10 border border-white/10 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                                title="Load History"
+                            >
+                                {isLoadingHistory ? '...' : 'History'}
+                            </button>
+                        </div>
+
+                        {showTotals && logs.length > 0 && (
+                            <button
+                                onClick={downloadCSV}
+                                className="w-full py-2 rounded-lg font-semibold bg-green-900/20 text-green-400 hover:bg-green-900/30 border border-green-500/30 text-xs transition-all"
+                            >
+                                Download CSV Report
+                            </button>
+                        )}
+                    </div>
+
+                    {showTotals && (
+                        <div className="mt-6 mb-6">
+                            <div className="h-40 w-full bg-white/5 rounded-lg p-2 border border-white/5">
+                                <canvas ref={canvasRef}></canvas>
+                            </div>
+                        </div>
+                    )}
+
+                    <div className="mt-8">
+                        <h2 className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-3">Activity Log</h2>
+                        <div className="space-y-2 max-h-96 overflow-y-auto pr-1 custom-scrollbar">
+                            {logs.length === 0 && (
+                                <p className="text-center text-gray-600 text-sm py-4">No activity yet...</p>
+                            )}
+                            {logs.map((log, idx) => (
+                                <div key={idx} className="p-3 rounded-lg bg-white/5 border border-white/5 text-sm animate-fade-in hover:bg-white/10 transition-colors">
+                                    {log.type === 'info' ? (
+                                        <div className="flex justify-between">
+                                            <span className="text-gray-400">{log.message}</span>
+                                            <span className="text-gray-600 text-xs">{log.timestamp}</span>
+                                        </div>
+                                    ) : (
+                                        <>
+                                            <div className="flex justify-between items-start mb-1">
+                                                <span className="text-gray-500 text-xs font-mono">{log.timestamp}</span>
+                                                <span className={`text-xs font-bold px-2 py-0.5 rounded ${log.direction === 'Received' ? 'bg-green-500/20 text-green-400' : 'bg-red-500/20 text-red-400'}`}>
+                                                    {log.direction}
+                                                </span>
+                                            </div>
+
+                                            <div>
+                                                <div className="flex items-baseline gap-2 mb-1">
+                                                    <span className="text-lg font-bold text-white">{log.amount} {log.symbol}</span>
+                                                    <span className="text-sm text-gray-400">(${log.usd})</span>
+                                                </div>
+                                                <div className="grid grid-cols-[auto_1fr] gap-x-2 gap-y-1 text-xs text-gray-400 font-mono">
+                                                    <span>From:</span>
+                                                    <span className="text-gray-300">{shortenAddress(log.from)}</span>
+                                                    <span>To:</span>
+                                                    <span className="text-gray-300">{shortenAddress(log.to)}</span>
+                                                </div>
+                                                <a
+                                                    href={`https://tronscan.org/#/transaction/${log.hash}`}
+                                                    target="_blank"
+                                                    className="text-xs text-red-400 hover:text-red-300 underline mt-2 block"
+                                                >
+                                                    View on TronScan
+                                                </a>
+                                            </div>
+                                        </>
+                                    )}
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+
+                    {showTotals && (
+                        <div className="mt-6 pt-4 border-t border-white/10 grid grid-cols-2 gap-4">
+                            <div className="bg-green-900/20 p-3 rounded-lg border border-green-500/20">
+                                <p className="text-xs text-green-400 uppercase font-bold mb-1">Total Received</p>
+                                <p className="text-xl font-bold text-green-300">${totalReceived.toFixed(2)}</p>
+                            </div>
+                            <div className="bg-red-900/20 p-3 rounded-lg border border-red-500/20">
+                                <p className="text-xs text-red-400 uppercase font-bold mb-1">Total Sent</p>
+                                <p className="text-xl font-bold text-red-300">${totalSent.toFixed(2)}</p>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+
+</html>
